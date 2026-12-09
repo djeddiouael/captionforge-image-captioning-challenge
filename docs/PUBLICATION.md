@@ -5,12 +5,14 @@ This repository is a **public** code release of the CaptionForge project. It con
 ## Included
 
 - `src/` — all Python modules (`metrics`, `data`, `retrieval`, `embed`, `rerank`)
-- `scripts/` — validation and baseline scripts
+- `scripts/` — validation checks, baseline, and the end-to-end `run_gpu_pipeline.py`
 - `notebooks/baseline_track3_nwpu_captioning.ipynb` — starter baseline (attribution: challenge organisers)
+- `notebooks/CaptionForge_Colab_T4_Pipeline.ipynb` — ready-to-run Colab T4 pipeline
+- `notebooks/CaptionForge_GPU_Environment_Setup.ipynb` — Colab environment setup (user-provided)
 - `config/default.yaml`
 - `requirements.txt`
 - `README.md`, `.gitignore`
-- `docs/` — architecture, evaluation, dataset, status and this record
+- `docs/` — architecture, evaluation, dataset, status, Colab guide and this record
 
 ## Excluded
 

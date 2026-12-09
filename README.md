@@ -55,10 +55,13 @@ Every component is independent and ablatable, which makes the experimental analy
 | `src/embed.py` | RemoteCLIP ViT-B-32 via `open_clip` + Hugging Face CLIP fallback | Implemented |
 | `src/rerank.py` | Candidate fusion + MBR reranking (CIDEr-D / BLEU / ROUGE) | Implemented · unit-tested |
 | `scripts/eval_baseline.py` | Zero-shot BLIP captioning + local evaluation | Implemented |
+| `scripts/run_gpu_pipeline.py` | End-to-end T4 pipeline: index → candidates → retrieval → MBR → submission | Implemented |
 | `scripts/check_*.py` | Sanity/regression checks for every module | Implemented |
 | `notebooks/baseline_track3_nwpu_captioning.ipynb` | Official starter baseline (attribution below) | Provided |
+| `notebooks/CaptionForge_Colab_T4_Pipeline.ipynb` | Ready-to-run Colab T4 notebook | Provided |
 
-> The end-to-end submission script (`build_index.py` + `make_candidates.py`) is on the roadmap; the building blocks it needs are already implemented and tested.
+> The end-to-end submission pipeline is implemented in `scripts/run_gpu_pipeline.py`
+> and packaged as a Colab notebook — see [`docs/COLAB_T4.md`](docs/COLAB_T4.md).
 
 ---
 
@@ -73,17 +76,20 @@ Every component is independent and ablatable, which makes the experimental analy
 │   └── default.yaml
 ├── docs/
 │   ├── ARCHITECTURE.md
+│   ├── COLAB_T4.md
 │   ├── DATASET.md
 │   ├── EVALUATION.md
 │   ├── PUBLICATION.md
 │   └── STATUS.md
 ├── notebooks/
+│   ├── CaptionForge_Colab_T4_Pipeline.ipynb
 │   └── baseline_track3_nwpu_captioning.ipynb
 ├── scripts/
 │   ├── check_metrics.py
 │   ├── check_rerank.py
 │   ├── check_retrieval.py
-│   └── eval_baseline.py
+│   ├── eval_baseline.py
+│   └── run_gpu_pipeline.py
 └── src/
     ├── __init__.py
     ├── data.py
@@ -107,6 +113,25 @@ pip install -r requirements.txt
 ```
 
 `open_clip_torch` is only needed for the RemoteCLIP encoder; the metrics, data and MBR modules have no heavy dependencies beyond NumPy.
+
+### GPU / Colab (T4)
+
+The full pipeline is ready for a free **Colab T4** GPU:
+
+- notebook: [`notebooks/CaptionForge_Colab_T4_Pipeline.ipynb`](notebooks/CaptionForge_Colab_T4_Pipeline.ipynb)
+- guide: [`docs/COLAB_T4.md`](docs/COLAB_T4.md)
+- script: `scripts/run_gpu_pipeline.py`
+
+```bash
+# end-to-end submission (100 test images)
+python scripts/run_gpu_pipeline.py --stage all --mode test --data-dir data --device cuda
+
+# validation ablation on 450 held-out images
+python scripts/run_gpu_pipeline.py --stage all --mode val --data-dir data --device cuda --limit 450
+```
+
+The script caches embeddings and captions under `outputs/cache/`, so an
+interrupted Colab session resumes where it stopped.
 
 ---
 
@@ -183,9 +208,9 @@ The local metrics deliberately mirror `pycocoevalcap`, because the challenge ser
 - [x] Retrieval utilities and RemoteCLIP / CLIP encoders
 - [x] MBR reranking with candidate fusion
 - [x] Zero-shot BLIP baseline script
-- [ ] `scripts/build_index.py` — RemoteCLIP embedding index
-- [ ] `scripts/make_candidates.py` — retrieved + generated candidate pools
-- [ ] End-to-end ablation study (baseline → +retrieval → +MBR)
+- [x] End-to-end T4 pipeline (`scripts/run_gpu_pipeline.py`): RemoteCLIP index, BLIP candidates, retrieval, MBR, submission
+- [x] Ready-to-run Colab T4 notebook + guide
+- [ ] Execute the pipeline on T4 and record the validation ablation (baseline → +retrieval → +MBR)
 - [ ] Optional LoRA fine-tuning of BLIP
 - [ ] Technical report (2 pages) with failure cases
 

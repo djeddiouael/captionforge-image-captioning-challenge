@@ -56,7 +56,7 @@ Retrieval serves two roles: it supplies **candidate captions** (style transfer f
 
 ### 3.4 Generation layer — BLIP
 
-`scripts/eval_baseline.py` runs zero-shot BLIP with greedy or beam decoding. The same interface can host a LoRA-fine-tuned captioner later without touching the reranker.
+`scripts/eval_baseline.py` runs zero-shot BLIP with greedy or beam decoding. The same interface can host a LoRA-fine-tuned captioner later without touching the reranker. `scripts/run_gpu_pipeline.py` adds beam **and** sampled candidates so the reranker has a diverse pool.
 
 ### 3.5 Reranking layer — `src/rerank.py`
 
@@ -76,11 +76,13 @@ Options:
 
 ### 3.6 Submission layer
 
-The challenge expects a JSON object mapping every filename `001.jpg … 100.jpg` to a non-empty caption. The baseline script already writes this layout; a dedicated validation helper should assert:
+The challenge expects a JSON object mapping every filename `001.jpg … 100.jpg` to a non-empty caption. `scripts/run_gpu_pipeline.py` writes this layout and validates:
 
 - exactly 100 keys,
 - keys are the zero-padded names,
 - all values are non-empty strings.
+
+The same script can run in `--mode val` to produce the ablation scores on the 450 held-out training images.
 
 ## 4. Design decisions
 

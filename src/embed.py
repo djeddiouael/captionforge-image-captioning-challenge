@@ -19,12 +19,30 @@ Install the RemoteCLIP backend with::
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Protocol, Sequence
 
 import numpy as np
 import torch
 from PIL import Image
+
+
+def _torch_load(path: str | Path):
+    """Load a checkpoint on CPU, compatible with torch >= 2.6 defaults."""
+    try:
+        return torch.load(path, map_location="cpu", weights_only=False)
+    except TypeError:  # older torch versions do not expose ``weights_only``
+        return torch.load(path, map_location="cpu")
+
+
+def _unwrap_state_dict(obj):
+    if isinstance(obj, dict):
+        for key in ("state_dict", "model_state_dict", "model"):
+            value = obj.get(key)
+            if isinstance(value, dict) and value and all(isinstance(k, str) for k in value):
+                return value
+    return obj
 
 REMOTECLIP_REPO = "chendelong/RemoteCLIP"
 REMOTECLIP_FILES = {
@@ -67,20 +85,52 @@ class RemoteClipEncoder:
             ckpt_path = hf_hub_download(REMOTECLIP_REPO, REMOTECLIP_FILES[arch])
 
         model, _, preprocess = open_clip.create_model_and_transforms(arch, pretrained=None)
-        state = torch.load(ckpt_path, map_location="cpu")
-        if isinstance(state, dict) and "state_dict" in state:
-            state = state["state_dict"]
-        model.load_state_dict(state)
+        state = _unwrap_state_dict(_torch_load(ckpt_path))
+        state = {
+            (key[len("module."):] if key.startswith("module.") else key): value
+            for key, value in state.items()
+        }
+
+        target_keys = set(model.state_dict().keys())
+        if set(state.keys()) != target_keys:
+            # Some export scripts keep a ``model.`` prefix around open_clip keys.
+            alt = {
+                key[len("model."):]: value
+                for key, value in state.items()
+                if key.startswith("model.")
+            }
+            if set(alt.keys()) == target_keys:
+                state = alt
+
+        missing, unexpected = model.load_state_dict(state, strict=False)
+        if len(missing) > 0.1 * len(target_keys) or len(unexpected) > 0.1 * len(target_keys):
+            raise RuntimeError(
+                "RemoteCLIP checkpoint is incompatible with "
+                f"open_clip arch {arch!r}: {len(missing)} missing / "
+                f"{len(unexpected)} unexpected keys"
+            )
+        if missing or unexpected:
+            print(
+                f"[RemoteCLIP] loaded with {len(missing)} missing and "
+                f"{len(unexpected)} unexpected keys"
+            )
+
         self.model = model.to(self.device).eval()
         self.preprocess = preprocess
 
     @torch.no_grad()
     def encode(self, images: Sequence[Image.Image]) -> np.ndarray:
         chunks: list[np.ndarray] = []
+        autocast = (
+            torch.autocast("cuda", dtype=torch.float16)
+            if self.device.type == "cuda"
+            else contextlib.nullcontext()
+        )
         for start in range(0, len(images), self.batch_size):
             batch = images[start : start + self.batch_size]
             tensor = torch.stack([self.preprocess(img) for img in batch]).to(self.device)
-            feats = self.model.encode_image(tensor)
+            with autocast:
+                feats = self.model.encode_image(tensor)
             feats = feats / feats.norm(dim=-1, keepdim=True)
             chunks.append(feats.float().cpu().numpy())
         return np.concatenate(chunks, axis=0) if chunks else np.zeros((0, 512), np.float32)
@@ -106,10 +156,16 @@ class HFClipEncoder:
     @torch.no_grad()
     def encode(self, images: Sequence[Image.Image]) -> np.ndarray:
         chunks: list[np.ndarray] = []
+        autocast = (
+            torch.autocast("cuda", dtype=torch.float16)
+            if self.device.type == "cuda"
+            else contextlib.nullcontext()
+        )
         for start in range(0, len(images), self.batch_size):
             batch = list(images[start : start + self.batch_size])
             inputs = self.processor(images=batch, return_tensors="pt").to(self.device)
-            feats = self.model.get_image_features(**inputs)
+            with autocast:
+                feats = self.model.get_image_features(**inputs)
             feats = feats / feats.norm(dim=-1, keepdim=True)
             chunks.append(feats.float().cpu().numpy())
         return np.concatenate(chunks, axis=0) if chunks else np.zeros((0, 512), np.float32)

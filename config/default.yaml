@@ -1,11 +1,17 @@
 # CaptionForge — reference configuration
-# These values document the defaults used across the project. The current
-# command-line scripts expose the same options as CLI flags; this file is the
-# single source of truth for future end-to-end pipeline scripts.
+# These values document the defaults used across the project. The end-to-end
+# GPU pipeline (scripts/run_gpu_pipeline.py) exposes the same options as CLI
+# flags, so this file is the reference for reproducing a run.
 
 project: captionforge
 task: remote_sensing_image_captioning
 dataset: NWPU-Captions
+
+runtime:
+  device: auto                      # auto | cuda | cpu
+  batch_size: 64
+  cache_dir: outputs/cache
+  data_dir: data                    # data/train_nwpu + data/test_nwpu_images
 
 paths:
   train_dir: train_nwpu
@@ -29,6 +35,8 @@ generation:
   max_new_tokens: 35
   min_length: 5
   num_beams: 3
+  num_samples: 4                    # extra sampled candidates (0 = beam only)
+  prompt: ""
 
 mbr:
   metric: cider                     # cider | bleu | rouge
