@@ -1,0 +1,44 @@
+# CaptionForge — reference configuration
+# These values document the defaults used across the project. The current
+# command-line scripts expose the same options as CLI flags; this file is the
+# single source of truth for future end-to-end pipeline scripts.
+
+project: captionforge
+task: remote_sensing_image_captioning
+dataset: NWPU-Captions
+
+paths:
+  train_dir: train_nwpu
+  train_images: train_nwpu/images
+  train_captions: train_nwpu/train_captions.json
+  test_dir: test_nwpu_images
+  outputs_dir: outputs
+  submission: submission.json
+
+models:
+  captioner: Salesforce/blip-image-captioning-base
+  retrieval_repo: chendelong/RemoteCLIP
+  retrieval_arch: ViT-B-32          # CPU-friendly (ViT-L-14 is much slower)
+  clip_fallback: openai/clip-vit-base-patch32
+
+retrieval:
+  top_k: 10
+  captions_per_neighbor: 2
+
+generation:
+  max_new_tokens: 35
+  min_length: 5
+  num_beams: 3
+
+mbr:
+  metric: cider                     # cider | bleu | rouge
+  length_penalty: 0.0
+  keep_top: null
+
+validation:
+  val_fraction: 0.1
+  seed: 42
+
+evaluation:
+  cider_scale: 0-1                  # platform convention (CIDEr-D_x10 also exposed)
+  tokenizer: ptb

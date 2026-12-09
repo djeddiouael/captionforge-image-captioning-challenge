@@ -1,0 +1,50 @@
+# --- Datasets: competition data, not redistributable ---
+/train_nwpu/
+/test_nwpu_images/
+
+# --- Course / challenge material ---
+/Mini-Project 2 Remote Sensing Generative AI Challenge (1).pdf
+
+# --- Local duplicate: the tracked copy lives in notebooks/ ---
+/baseline_track3_nwpu_captioning.ipynb
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Models / weights / caches ---
+.cache/
+models/
+*.safetensors
+*.pt
+*.pth
+*.bin
+*.onnx
+*.npz
+
+# --- Generated outputs ---
+outputs/
+submission.json
+*.log
+
+# --- Secrets / local env ---
+.env
+.env.*
+*.key
+*.pem
+
+# --- OS / editors ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# --- Jupyter ---
+.ipynb_checkpoints/
