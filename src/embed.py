@@ -57,6 +57,8 @@ class ImageEncoder(Protocol):
 
     def encode(self, images: Sequence[Image.Image]) -> np.ndarray: ...
 
+    def encode_texts(self, texts: Sequence[str]) -> np.ndarray: ...
+
 
 class RemoteClipEncoder:
     """RemoteCLIP via open_clip."""
@@ -117,6 +119,7 @@ class RemoteClipEncoder:
 
         self.model = model.to(self.device).eval()
         self.preprocess = preprocess
+        self.tokenizer = open_clip.get_tokenizer(arch)
 
     @torch.no_grad()
     def encode(self, images: Sequence[Image.Image]) -> np.ndarray:
@@ -135,6 +138,25 @@ class RemoteClipEncoder:
             chunks.append(feats.float().cpu().numpy())
         return np.concatenate(chunks, axis=0) if chunks else np.zeros((0, 512), np.float32)
 
+    @torch.no_grad()
+    def encode_texts(self, texts: Sequence[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 512), np.float32)
+        chunks: list[np.ndarray] = []
+        autocast = (
+            torch.autocast("cuda", dtype=torch.float16)
+            if self.device.type == "cuda"
+            else contextlib.nullcontext()
+        )
+        for start in range(0, len(texts), self.batch_size):
+            batch = list(texts[start : start + self.batch_size])
+            tokens = self.tokenizer(batch).to(self.device)
+            with autocast:
+                feats = self.model.encode_text(tokens)
+            feats = feats / feats.norm(dim=-1, keepdim=True)
+            chunks.append(feats.float().cpu().numpy())
+        return np.concatenate(chunks, axis=0)
+
 
 class HFClipEncoder:
     """Any Hugging Face CLIP model (fallback backend)."""
@@ -152,6 +174,7 @@ class HFClipEncoder:
         self.name = model_id
         self.model = CLIPModel.from_pretrained(model_id).to(self.device).eval()
         self.processor = CLIPProcessor.from_pretrained(model_id)
+        self.tokenizer = None
 
     @torch.no_grad()
     def encode(self, images: Sequence[Image.Image]) -> np.ndarray:
@@ -169,6 +192,25 @@ class HFClipEncoder:
             feats = feats / feats.norm(dim=-1, keepdim=True)
             chunks.append(feats.float().cpu().numpy())
         return np.concatenate(chunks, axis=0) if chunks else np.zeros((0, 512), np.float32)
+
+    @torch.no_grad()
+    def encode_texts(self, texts: Sequence[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, 512), np.float32)
+        chunks: list[np.ndarray] = []
+        autocast = (
+            torch.autocast("cuda", dtype=torch.float16)
+            if self.device.type == "cuda"
+            else contextlib.nullcontext()
+        )
+        for start in range(0, len(texts), self.batch_size):
+            batch = list(texts[start : start + self.batch_size])
+            inputs = self.processor(text=batch, return_tensors="pt", padding=True, truncation=True).to(self.device)
+            with autocast:
+                feats = self.model.get_text_features(**inputs)
+            feats = feats / feats.norm(dim=-1, keepdim=True)
+            chunks.append(feats.float().cpu().numpy())
+        return np.concatenate(chunks, axis=0)
 
 
 def get_encoder(backend: str = "remoteclip", device: str = "cpu", **kwargs) -> ImageEncoder:

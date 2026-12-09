@@ -157,3 +157,67 @@ def candidate_statistics(pools: dict[str, Sequence[str]]) -> dict[str, float]:
         "min_pool_size": float(min(sizes) if sizes else 0),
         "max_pool_size": float(max(sizes) if sizes else 0),
     }
+
+
+def select_mbr_plus_clip(
+    candidates: Sequence[str],
+    references: Sequence[str],
+    image_vec,
+    text_vecs,
+    metric: str = "cider",
+    clip_weight: float = 0.3,
+    length_penalty: float = 0.0,
+    keep_top: int | None = None,
+):
+    """Blend MBR score with CLIPScore(image, candidate).
+
+    ``image_vec``: (D,) L2-normalized.
+    ``text_vecs``: (N, D) L2-normalized, same order as filtered candidates.
+    Returns (best_caption, score).
+    """
+    import numpy as np
+
+    items = _dedupe(candidates)
+    refs = _dedupe(references)
+    if not items:
+        return "", 0.0
+    if not refs:
+        return items[0], 0.0
+    if keep_top is not None and keep_top > 0:
+        items = items[:keep_top]
+
+    ref_lens = [len(ptb_tokenize(r)) for r in refs]
+    target_len = sorted(ref_lens)[len(ref_lens) // 2]
+    ref_tokens = [ptb_tokenize(r) for r in refs]
+
+    mbr_scores = []
+    for cand in items:
+        cand_tokens = ptb_tokenize(cand)
+        if metric == "cider":
+            score, _ = cider_d([cand_tokens], [ref_tokens])
+            score /= 10.0
+        elif metric == "bleu":
+            score = bleu4([cand_tokens], [ref_tokens])
+        elif metric == "rouge":
+            score = rouge_l([cand_tokens], [ref_tokens])
+        else:
+            raise ValueError(f"unsupported metric: {metric!r}")
+        if length_penalty:
+            delta = abs(len(cand_tokens) - target_len) / max(1.0, target_len)
+            score -= length_penalty * delta
+        mbr_scores.append(score)
+
+    # CLIP cosine similarity in [-1,1] -> [0,1]
+    clip_scores = (text_vecs[: len(items)] @ image_vec.reshape(-1)).astype(float)
+    clip_scores = (clip_scores + 1.0) / 2.0
+
+    # normalize MBR to [0,1] within candidate set for stable blending
+    m = np.array(mbr_scores, dtype=float)
+    if len(m) > 1 and (m.max() - m.min()) > 1e-8:
+        m_norm = (m - m.min()) / (m.max() - m.min())
+    else:
+        m_norm = np.ones_like(m)
+
+    blended = (1.0 - clip_weight) * m_norm + clip_weight * clip_scores
+    idx = int(np.argmax(blended))
+    return items[idx], float(blended[idx])

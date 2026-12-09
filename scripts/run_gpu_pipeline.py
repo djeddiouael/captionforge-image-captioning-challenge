@@ -43,7 +43,7 @@ import numpy as np  # noqa: E402
 
 from src.data import CaptionDataset, train_val_split  # noqa: E402
 from src.metrics import evaluate  # noqa: E402
-from src.rerank import fuse_candidates, select_mbr  # noqa: E402
+from src.rerank import fuse_candidates, select_mbr, select_mbr_plus_clip  # noqa: E402
 from src.retrieval import (  # noqa: E402
     knn_search,
     load_embeddings,
@@ -459,13 +459,34 @@ def run_rerank(args: argparse.Namespace) -> None:
 
     final: dict[str, str] = {}
     started = time.time()
-    for key in tqdm(query_keys, desc=f"MBR[{args.metric}]", unit="img"):
-        best, _ = select_mbr(
-            pools[key],
-            pseudo_refs[key],
-            metric=args.metric,
-            length_penalty=args.length_penalty,
+    clip_encoder = None
+    if args.clip_weight > 0:
+        from src.embed import get_encoder
+        log(f"loading encoder for CLIPScore (weight={args.clip_weight})")
+        clip_encoder = get_encoder(
+            args.backend, device=args.device, batch_size=args.batch_size, **_encoder_kwargs(args)
         )
+
+    for qi, key in enumerate(tqdm(query_keys, desc=f"MBR[{args.metric}]", unit="img")):
+        if clip_encoder is not None:
+            cands = fuse_candidates(pools[key])
+            text_vecs = clip_encoder.encode_texts(cands)
+            best, _ = select_mbr_plus_clip(
+                cands,
+                pseudo_refs[key],
+                image_vec=query_vectors[qi],
+                text_vecs=text_vecs,
+                metric=args.metric,
+                clip_weight=args.clip_weight,
+                length_penalty=args.length_penalty,
+            )
+        else:
+            best, _ = select_mbr(
+                pools[key],
+                pseudo_refs[key],
+                metric=args.metric,
+                length_penalty=args.length_penalty,
+            )
         final[key] = best
     elapsed = time.time() - started
 
@@ -481,6 +502,7 @@ def run_rerank(args: argparse.Namespace) -> None:
         "num_samples": args.num_samples,
         "metric": args.metric,
         "length_penalty": args.length_penalty,
+        "clip_weight": args.clip_weight,
         "n_images": len(final),
         "seconds": round(elapsed, 2),
     }
@@ -588,6 +610,8 @@ def parse_args() -> argparse.Namespace:
         "--metric", choices=["cider", "bleu", "rouge"], default="cider"
     )
     parser.add_argument("--length-penalty", type=float, default=0.0)
+    parser.add_argument("--clip-weight", type=float, default=0.0,
+                        help="blend MBR with CLIPScore(image,candidate); 0=MBR only")
     parser.add_argument("--val-frac", type=float, default=0.1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--limit", type=int, default=0, help="0 = all images")
