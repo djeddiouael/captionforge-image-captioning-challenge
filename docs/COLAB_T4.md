@@ -143,3 +143,50 @@ Use `--force-index` or `--force-captions` to rebuild a cache on purpose.
   Use `--backend clip` for the generic `openai/clip-vit-base-patch32` fallback.
 - MBR uses **CIDEr-D** by default; `--metric bleu` and `--metric rouge` are
   available for the ablation.
+- **`--arch ViT-L-14`** switches RemoteCLIP to the stronger large backbone used
+  by the top teams (default is `ViT-B-32`).
+- **`--num-crops N --crop-scale S`** enables multi-view inference: the full image
+  plus `N` overlapping corner crops (e.g. `--num-crops 4 --crop-scale 0.75`).
+- **`--clip-weight W`** blends the MBR score with CLIPScore(image, candidate)
+  (`0` = pure MBR).
+- **`--external-captions FILE.json`** fuses candidate captions from an earlier
+  run (submission-style `{key: caption}`, `{key: [caps]}`, or BLIP cache) into the
+  MBR pool.
+
+## 8. Top-1 winning recipe
+
+The strongest configuration on the leaderboard combines everything:
+
+```
+BLIP fine-tuné  +  RemoteCLIP ViT-L-14 kNN  +  multi-view (full + 4 crops)
+                +  CIDEr-D retrieval-consensus MBR  +  CLIPScore
+```
+
+The ready-to-run notebook is
+[`notebooks/CaptionForge_Top1_Colab.ipynb`](../notebooks/CaptionForge_Top1_Colab.ipynb).
+Equivalent command sequence:
+
+```bash
+# 1) Fine-tune BLIP (or reuse an existing fine-tuned checkpoint)
+python scripts/finetune_blip.py --data-dir data --output-dir models/blip-nwpu-finetuned \
+    --epochs 3 --batch-size 8 --grad-accum 2 --lr 5e-5 --use-lora
+# -> use models/blip-nwpu-finetuned/merged (the script merges the LoRA adapter)
+
+# 2) RemoteCLIP ViT-L-14 index (train gallery + test queries)
+python scripts/run_gpu_pipeline.py --stage index --mode test --data-dir data --device cuda \
+    --backend remoteclip --arch ViT-L-14
+
+# 3) Multi-view candidates with the fine-tuned BLIP
+python scripts/run_gpu_pipeline.py --stage captions --mode test --data-dir data --device cuda \
+    --model-id models/blip-nwpu-finetuned/merged \
+    --num-beams 5 --num-samples 6 --num-crops 4 --crop-scale 0.75 --force-captions
+
+# 4) Retrieval-consensus CIDEr-D MBR + CLIPScore -> submission.json
+python scripts/run_gpu_pipeline.py --stage rerank --mode test --data-dir data --device cuda \
+    --backend remoteclip --arch ViT-L-14 --model-id models/blip-nwpu-finetuned/merged \
+    --top-k 15 --per-neighbor 2 --metric cider --clip-weight 0.2 --length-penalty 0.1 \
+    --out submission.json
+```
+
+Add `--external-captions outputs/candidates_1801.json` to step 4 to fuse extra
+candidates (e.g. multi-view / likelihood outputs from an earlier experiment).

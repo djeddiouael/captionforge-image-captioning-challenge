@@ -238,6 +238,8 @@ def _caption_signature(args: argparse.Namespace) -> dict:
         "max_new_tokens": args.max_new_tokens,
         "min_length": args.min_length,
         "prompt": args.prompt,
+        "num_crops": args.num_crops,
+        "crop_scale": args.crop_scale,
     }
 
 
@@ -291,6 +293,61 @@ def _generate_batch(processor, model, image, args, sample: bool) -> list[str]:
     ]
 
 
+def _crop_views(image, num_crops: int, scale: float) -> list:
+    """Return ``[full, crop1, ...]`` PIL images for multi-view inference.
+
+    Corner crops with an overlap (``scale`` of the original size) let the
+    captioner see small objects that are cut off in the full-image view. This
+    is the "Full Image + 4 Crops" trick that boosted the leaderboard score.
+    """
+    if num_crops <= 0:
+        return [image]
+    width, height = image.size
+    crop_w = max(1, int(round(width * scale)))
+    crop_h = max(1, int(round(height * scale)))
+    anchors = [
+        (0, 0),                       # top-left
+        (width - crop_w, 0),          # top-right
+        (0, height - crop_h),         # bottom-left
+        (width - crop_w, height - crop_h),  # bottom-right
+        ((width - crop_w) // 2, (height - crop_h) // 2),  # center
+    ]
+    views = [image]
+    for x, y in anchors[:num_crops]:
+        views.append(image.crop((x, y, x + crop_w, y + crop_h)))
+    return views
+
+
+def _load_external_candidates(path: str | Path) -> dict[str, list[str]]:
+    """Load extra candidate captions from a JSON file.
+
+    Accepts several shapes so any earlier experiment can be fused in:
+
+    * ``{"001.jpg": "a caption"}``
+    * ``{"001.jpg": ["cap A", "cap B"]}``
+    * ``{"001.jpg": {"beam": ..., "samples": [...], "candidates": [...]}}``
+    * ``{"predictions": {key: caption}}`` (submission-style wrapper)
+    """
+    payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    if isinstance(payload, dict) and isinstance(payload.get("predictions"), dict):
+        payload = payload["predictions"]
+
+    out: dict[str, list[str]] = {}
+    for key, value in payload.items():
+        caps: list[str] = []
+        if isinstance(value, str):
+            caps = [value]
+        elif isinstance(value, (list, tuple)):
+            caps = [str(item) for item in value if item]
+        elif isinstance(value, dict):
+            if value.get("beam"):
+                caps.append(str(value["beam"]))
+            for field in ("samples", "candidates"):
+                caps.extend(str(item) for item in (value.get(field) or []) if item)
+        out[str(key)] = [cap for cap in caps if cap and cap.strip()]
+    return out
+
+
 def _save_json(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -332,21 +389,29 @@ def run_captions(args: argparse.Namespace) -> None:
     started = time.time()
     for step, key in enumerate(tqdm(missing, desc="BLIP", unit="img"), start=1):
         image = target_ds.image(key)
-        beam = _generate_batch(processor, model, image, args, sample=False)
-        samples = (
-            _generate_batch(processor, model, image, args, sample=True)
-            if args.num_samples > 0
-            else []
-        )
-        beam_caption = next((item for item in beam if item), "")
-        candidates = fuse_candidates(beam, samples)
+        views = _crop_views(image, args.num_crops, args.crop_scale)
+        beam_caption = ""
+        all_samples: list[str] = []
+        candidates: list[str] = []
+        for view_index, view in enumerate(views):
+            beam = _generate_batch(processor, model, view, args, sample=False)
+            if view_index == 0:
+                beam_caption = next((item for item in beam if item), "")
+            samples = (
+                _generate_batch(processor, model, view, args, sample=True)
+                if args.num_samples > 0
+                else []
+            )
+            all_samples.extend(item for item in samples if item)
+            candidates = fuse_candidates(candidates, beam, samples)
         if not beam_caption:
             beam_caption = candidates[0] if candidates else "a remote sensing aerial image ."
         candidates = fuse_candidates([beam_caption], candidates) or [beam_caption]
         captions[key] = {
             "beam": beam_caption,
-            "samples": [item for item in samples if item],
+            "samples": all_samples,
             "candidates": candidates,
+            "views": len(views),
         }
 
         if step % args.checkpoint_every == 0:
@@ -444,13 +509,20 @@ def run_rerank(args: argparse.Namespace) -> None:
         neighbors, train_ds.all_captions(), per_neighbor=args.per_neighbor
     )
 
+    external: dict[str, list[str]] = {}
+    if args.external_captions:
+        external = _load_external_candidates(args.external_captions)
+        log(f"loaded external candidates for {len(external)} keys from {args.external_captions}")
+
     pools: dict[str, list[str]] = {}
     pseudo_refs: dict[str, list[str]] = {}
     baseline: dict[str, str] = {}
     retrieval_only: dict[str, str] = {}
     for index, key in enumerate(query_keys):
         generated = captions[key]
-        pools[key] = fuse_candidates(generated["candidates"], retrieved[index])
+        pools[key] = fuse_candidates(
+            generated["candidates"], retrieved[index], external.get(key, [])
+        )
         pseudo_refs[key] = _ensure_refs(retrieved[index])
         baseline[key] = generated["beam"] or generated["candidates"][0]
         retrieval_only[key] = (
@@ -503,6 +575,8 @@ def run_rerank(args: argparse.Namespace) -> None:
         "metric": args.metric,
         "length_penalty": args.length_penalty,
         "clip_weight": args.clip_weight,
+        "num_crops": args.num_crops,
+        "external_captions": args.external_captions,
         "n_images": len(final),
         "seconds": round(elapsed, 2),
     }
@@ -603,6 +677,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--per-neighbor", type=int, default=2)
     parser.add_argument("--num-beams", type=int, default=3)
     parser.add_argument("--num-samples", type=int, default=4)
+    parser.add_argument("--num-crops", type=int, default=0,
+                        help="multi-view: add N corner crops (0=full image only, 4=full+4)")
+    parser.add_argument("--crop-scale", type=float, default=0.75,
+                        help="size of each crop relative to the image (0-1)")
     parser.add_argument("--max-new-tokens", type=int, default=35)
     parser.add_argument("--min-length", type=int, default=5)
     parser.add_argument("--prompt", default="")
@@ -625,6 +703,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--out", default=None)
     parser.add_argument("--allow-any-keys", action="store_true")
+    parser.add_argument("--external-captions", default=None,
+                        help="JSON of extra candidates (submission-style or cache-style) fused into the MBR pool")
     args = parser.parse_args()
     args.data_dir_path = Path(args.data_dir)
     args.output_dir_path = Path(args.output_dir)
