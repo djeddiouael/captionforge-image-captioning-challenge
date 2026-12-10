@@ -275,8 +275,40 @@ def main() -> None:
     save_model = model.module if hasattr(model, "module") else model
     save_model.save_pretrained(latest)
     processor.save_pretrained(latest)
+
+    # ------------------------------------------------------------------ #
+    # Produce a *standalone* model for inference.
+    # Full fine-tune: `best/` and `latest/` already contain full weights.
+    # LoRA: those folders only contain the adapter, which
+    #       BlipForConditionalGeneration.from_pretrained IGNORES -> base model.
+    #       Merge the adapter into the base weights so inference actually
+    #       uses the fine-tuning.
+    # ------------------------------------------------------------------ #
+    use_dir = out_dir / "best"
+    if not use_dir.exists():
+        use_dir = latest
+
+    if args.use_lora:
+        try:
+            from peft import PeftModel
+            from transformers import BlipForConditionalGeneration
+
+            print("[finetune] merging LoRA adapter into base weights for inference ...")
+            base = BlipForConditionalGeneration.from_pretrained(args.model_id)
+            merged = PeftModel.from_pretrained(base, str(use_dir)).merge_and_unload()
+            merged_dir = out_dir / "merged"
+            merged_dir.mkdir(parents=True, exist_ok=True)
+            merged.save_pretrained(merged_dir)
+            processor.save_pretrained(merged_dir)
+            use_dir = merged_dir
+            print(f"[finetune] merged model -> {merged_dir}")
+        except Exception as exc:  # pragma: no cover - best effort
+            print("[finetune] WARNING: automatic LoRA merge failed:", exc)
+            print("[finetune] run: python scripts/merge_lora_blip.py "
+                  f"--adapter {use_dir} --out {out_dir / 'merged'}")
+
     print(f"[finetune] done in {(time.time()-started)/60:.1f} min. best_val={best_val:.4f}")
-    print(f"[finetune] model saved to: {out_dir} (use --model-id {out_dir / 'best'})")
+    print(f"[finetune] USE THIS MODEL -> --model-id {use_dir}")
 
 
 if __name__ == "__main__":
